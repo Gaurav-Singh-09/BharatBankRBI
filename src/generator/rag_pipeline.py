@@ -1,16 +1,13 @@
 import os
 import time
-from pathlib import Path
-import google.generativeai as genai
+from google import genai
 from dotenv import load_dotenv
 
-# Import the retriever properly without circular dependencies
 try:
     from src.retrieval.hybrid_retriever import RBIHybridRetriever
 except ImportError:
     from retrieval.hybrid_retriever import RBIHybridRetriever
 
-# Load environment variables (for GEMINI_API_KEY)
 load_dotenv()
 
 class BharatBankRAGPipeline:
@@ -18,28 +15,49 @@ class BharatBankRAGPipeline:
         print("Initializing BharatBank RAG Hybrid Retriever...")
         self.retriever = RBIHybridRetriever()
         
-        print("Configuring Google Generative AI Client...")
+        print("Configuring Google GenAI Client...")
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise ValueError("GEMINI_API_KEY not found in environment variables or .env file.")
         
-        genai.configure(api_key=api_key)
-        self.model_name = "gemini-1.5-flash"  # Updated to stable model name
-        self.model = genai.GenerativeModel(self.model_name)
+        self.client = genai.Client(api_key=api_key)
+        
+        # Cascading fallback list of active Gemini models (tried in order)
+        self.fallback_models = [
+            "gemini-4-hydrogen",      # 1st choice: Fast, grounded, low hallucination
+            "gemini-3.8-flash",       # 2nd choice: Reliable general enterprise model
+            "gemini-3.5-flash-lite",  # 3rd choice: High-throughput, ultra-fast fallback
+            "gemini-3.6-flash"        # 4th choice: Balanced backup
+        ]
 
     def generate_answer(self, user_query: str, top_k: int = 4) -> dict:
-        """Retrieves relevant RBI chunks and generates an authoritative answer or simple explanation with clean citations."""
+        """Retrieves relevant RBI chunks and cascades through fallback models to generate an answer."""
         
-        # Check if the query is a short follow-up button command
-        is_followup = user_query.strip() in [
-            "Explain this in simple terms", 
-            "Give me a practical example", 
+        actual_request = user_query
+        if "Current User Request:" in user_query:
+            actual_request = user_query.split("Current User Request:")[-1].strip()
+
+        followup_phrases = [
+            "Explain this in simple terms",
+            "Give me a practical example",
             "What are the exceptions?",
             "I still didn't get it"
         ]
+        is_followup = any(phrase.lower() in actual_request.lower() for phrase in followup_phrases)
 
-        print(f"\nSearching documents for query: '{user_query}'...")
-        retrieved_chunks = self.retriever.hybrid_search(user_query, top_k=top_k)
+        # Search using the previous user question from history if a follow-up button was clicked
+        search_query = actual_request
+        if is_followup and "USER:" in user_query:
+            user_lines = [
+                line.replace("USER:", "").strip() 
+                for line in user_query.splitlines() 
+                if line.startswith("USER:")
+            ]
+            if user_lines:
+                search_query = user_lines[-1]
+
+        print(f"\nSearching documents for query: '{search_query}'...")
+        retrieved_chunks = self.retriever.hybrid_search(search_query, top_k=top_k)
 
         if not retrieved_chunks:
             retrieved_chunks = self.retriever.hybrid_search("RBI Master Directions KYC loans compliance", top_k=top_k)
@@ -63,7 +81,7 @@ class BharatBankRAGPipeline:
 
         combined_context = "\n-----------------------------------\n".join(context_blocks)
 
-        if is_followup or "simple" in user_query.lower() or "example" in user_query.lower():
+        if is_followup or "simple" in actual_request.lower() or "example" in actual_request.lower():
             behavioral_instruction = (
                 "CRITICAL INSTRUCTION: The user clicked a follow-up action or requested a simple explanation/example. "
                 "Do NOT dump raw legal text. Break down the provided RBI regulations into simple, easy-to-understand "
@@ -85,22 +103,36 @@ CONTEXT DOCUMENTS:
 {combined_context}
 ---
 
-USER INPUT: {user_query}
+{user_query}
 
 ANSWER:
 """
 
-        print(f"Generating answer using Gemini ({self.model_name})...")
-        
         response_text = None
-        try:
-            response = self.model.generate_content(prompt)
-            response_text = response.text
-        except Exception as e:
-            print(f"API Warning: Encountered server limit ({str(e)}). Engaging Local RAG Fallback Mode...")
+        last_error = ""
+
+        # Try each model in the fallback list sequentially
+        for idx, model_name in enumerate(self.fallback_models, 1):
+            try:
+                print(f"Attempt {idx}/{len(self.fallback_models)}: Generating answer using {model_name}...")
+                response = self.client.models.generate_content(
+                    model=model_name,
+                    contents=prompt
+                )
+                if response and response.text:
+                    response_text = response.text
+                    print(f"Success with {model_name}!")
+                    break
+            except Exception as e:
+                last_error = str(e)
+                print(f"Model {model_name} failed ({last_error}). Switching to next fallback model...")
+                time.sleep(0.5)
+
+        if not response_text:
+            print("All cloud models exhausted. Engaging Local RAG Fallback Mode...")
             response_text = f"""### 🛡️ BharatBank RAG (Secure Local Context Synthesis)
 
-*Note: Due to temporary high demand on the public Gemini API servers, the live generative service is busy. However, your **Hybrid Retrieval Engine successfully extracted the matching RBI regulatory records** below:*
+*Note: All live Gemini endpoints are temporarily busy ({last_error}). However, your **Hybrid Retrieval Engine successfully extracted the matching RBI regulatory records** below:*
 
 #### **Core Regulatory Findings & Direct Context Excerpts:**
 """
