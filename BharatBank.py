@@ -35,19 +35,19 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ───────────────────────── Theme ─────────────────────────
+# ───────────────────────── Theme (Matte Obsidian & Emerald) ─────────────────────────
 THEMES = {
     "dark": dict(
-        bg="#080B18", bg2="#0D1226", panel="rgba(19, 26, 56, 0.78)", panel2="#1A2247",
-        line="#242E59", text="#EEF0FF", muted="#98A3D1", ac="#8B9BFF", ac2="#FFB454",
-        ok="#5EEAD4", bad="#FF8A8A", glow="rgba(139,155,255,0.18)", glow2="rgba(255,180,84,0.10)",
-        on="#080B18", shadow="0 8px 28px rgba(0,0,0,0.35)",
+        bg="#09090B", bg2="#0E1015", panel="rgba(20, 22, 28, 0.80)", panel2="#1C1F28",
+        line="#262A36", text="#F4F5F7", muted="#949BA8", ac="#10B981", ac2="#38BDF8",
+        ok="#34D399", bad="#F87171", glow="rgba(16,185,129,0.16)", glow2="rgba(56,189,248,0.10)",
+        on="#04150E", shadow="0 10px 30px rgba(0,0,0,0.45)",
     ),
     "light": dict(
-        bg="#F2F4FB", bg2="#E6EAF6", panel="rgba(255, 255, 255, 0.92)", panel2="#EAEEF8",
-        line="#CDD4E6", text="#0B0F29", muted="#4A537A", ac="#3B4CE2", ac2="#C26100",
-        ok="#0B6E61", bad="#B42318", glow="rgba(59,76,226,0.11)", glow2="rgba(194,97,0,0.08)",
-        on="#FFFFFF", shadow="0 8px 24px rgba(11,15,41,0.06)",
+        bg="#F8FAFC", bg2="#F1F5F9", panel="rgba(255, 255, 255, 0.94)", panel2="#E2E8F0",
+        line="#CBD5E1", text="#0F172A", muted="#475569", ac="#059669", ac2="#0284C7",
+        ok="#059669", bad="#DC2626", glow="rgba(5,150,105,0.10)", glow2="rgba(2,132,199,0.08)",
+        on="#FFFFFF", shadow="0 8px 24px rgba(15,23,42,0.06)",
     ),
 }
 
@@ -58,8 +58,8 @@ html, body, [class*="css"], .stApp { font-family:'Manrope',sans-serif; color:var
 h1,h2,h3,h4 { font-family:'Fraunces',serif !important; letter-spacing:-.015em; color:var(--text); }
 .stApp {
   background:
-    radial-gradient(750px 380px at 88% -6%, var(--glow), transparent 60%),
-    radial-gradient(500px 320px at 10% 10%, var(--glow2), transparent 55%),
+    radial-gradient(720px 360px at 88% -8%, var(--glow), transparent 60%),
+    radial-gradient(480px 300px at 12% 8%, var(--glow2), transparent 55%),
     var(--bg);
 }
 .stApp p, .stApp li, .stApp label, .stApp span { color:inherit; }
@@ -73,7 +73,7 @@ header[data-testid="stHeader"] { background:transparent; }
 .logo {
   width:40px; height:40px; border-radius:12px; display:grid; place-items:center; font-size:1.25rem;
   background:linear-gradient(135deg,var(--ac),var(--ac2)); color:var(--on);
-  box-shadow:0 4px 14px var(--glow);
+  box-shadow:0 4px 16px var(--glow);
 }
 .brand b { font-family:'Fraunces',serif; font-size:1.18rem; display:block; line-height:1.1; }
 .brand small { color:var(--muted); font-size:.74rem; }
@@ -116,7 +116,7 @@ header[data-testid="stHeader"] { background:transparent; }
 /* Metric cards */
 .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin:1.15rem 0; }
 .stat-card {
-  background:var(--panel); backdrop-filter:blur(12px);
+  background:var(--panel); backdrop-filter:blur(14px);
   border:1px solid var(--line); border-radius:16px; padding:1rem 1.2rem;
   box-shadow:var(--shadow);
 }
@@ -150,7 +150,7 @@ header[data-testid="stHeader"] { background:transparent; }
 }
 .stButton > button:focus-visible { outline:2px solid var(--ac); outline-offset:2px; }
 .stButton > button[kind="primary"] {
-  background:linear-gradient(135deg, var(--ac), color-mix(in srgb, var(--ac) 82%, var(--ac2)));
+  background:linear-gradient(135deg, var(--ac), color-mix(in srgb, var(--ac) 78%, var(--ac2)));
   color:var(--on); border:none; font-weight:700;
 }
 .stButton > button[kind="primary"]:hover { filter:brightness(1.06); color:var(--on); }
@@ -164,7 +164,7 @@ header[data-testid="stHeader"] { background:transparent; }
 
 /* Chat messages */
 [data-testid="stChatMessage"] {
-  background:var(--panel); backdrop-filter:blur(12px);
+  background:var(--panel); backdrop-filter:blur(14px);
   border:1px solid var(--line); border-radius:18px;
   padding:1.05rem 1.25rem; margin-bottom:.85rem; box-shadow:var(--shadow);
 }
@@ -178,21 +178,12 @@ header[data-testid="stHeader"] { background:transparent; }
 
 .meta-bar {
   display:flex; align-items:center; gap:10px; flex-wrap:wrap;
-  color:var(--muted); font-size:.75rem; margin-top:.65rem;
+  color:var(--muted); font-size:.75rem; margin:.65rem 0 .45rem;
 }
 .meta-pill {
   background:var(--bg2); border:1px solid var(--line);
   padding:2px 9px; border-radius:999px; font-weight:600;
 }
-
-/* Citation cards */
-.cites { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:8px; margin:.85rem 0 .45rem; }
-.cite {
-  border:1px solid var(--line); border-left:3px solid var(--ac2);
-  background:var(--bg2); border-radius:10px; padding:.52rem .78rem;
-  font-size:.78rem; word-break:break-word;
-}
-.cite b { color:var(--ac2); margin-right:6px; }
 .notice {
   border:1px solid color-mix(in srgb,var(--ac2) 40%,transparent);
   background:color-mix(in srgb,var(--ac2) 8%,transparent);
@@ -202,12 +193,12 @@ header[data-testid="stHeader"] { background:transparent; }
 /* Inputs & expanders */
 [data-testid="stChatInput"] {
   border:1px solid var(--line); border-radius:18px;
-  background:var(--panel); backdrop-filter:blur(12px);
+  background:var(--panel); backdrop-filter:blur(14px);
 }
 [data-testid="stChatInput"]:focus-within { border-color:var(--ac); box-shadow:0 0 0 4px var(--glow); }
 [data-testid="stChatInput"] textarea { color:var(--text); }
 [data-testid="stBottom"] > div { background:transparent; }
-[data-testid="stExpander"] { border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+[data-testid="stExpander"] { border:1px solid var(--line); border-radius:12px; background:var(--bg2); }
 [data-baseweb="select"] > div, [data-baseweb="input"] { background:var(--panel); border-color:var(--line); }
 
 .disclaimer {
@@ -372,6 +363,13 @@ def normalize(resp):
         sources = resp.get("sources") or resp.get("source_documents") or []
         return answer, sources
     return str(resp), []
+
+
+def strip_inline_sources(text: str) -> str:
+    """Ensure no raw [Source X: ...PDF] tags ever appear inside the answer text."""
+    text = re.sub(r"\s*\[Source\s*\d+[^\]]*\]", "", text, flags=re.IGNORECASE)
+    text = re.sub(r",\s*,+", ",", text)
+    return text.strip()
 
 
 def clean_source(s) -> str:
@@ -572,33 +570,12 @@ with tab_chat:
     last_idx = len(st.session_state.messages) - 1
     for idx, m in enumerate(st.session_state.messages):
         with st.chat_message(m["role"], avatar="🧑‍💼" if m["role"] == "user" else "🏦"):
-            st.markdown(m["content"])
+            display_text = strip_inline_sources(m["content"]) if m["role"] == "assistant" else m["content"]
+            st.markdown(display_text)
             if m["role"] != "assistant":
                 continue
 
             srcs = unique_sources(m.get("sources", []))
-            if srcs:
-                cards = "".join(f'<div class="cite"><b>[{n}]</b>{esc(s)}</div>' for n, s in enumerate(srcs, 1))
-                st.markdown(f'<div class="cites">{cards}</div>', unsafe_allow_html=True)
-                with st.expander(f"Where to verify ({len(srcs)} sources)"):
-                    st.markdown(f"Cross-check on the [RBI Master Directions portal]({SYNC_URL}) or download the matched local PDFs below:")
-                    for s_idx, s in enumerate(srcs):
-                        matched = match_local_pdf(s, local_pdfs)
-                        if matched:
-                            pdf_path = os.path.join(DOCS_DIR, matched)
-                            with open(pdf_path, "rb") as fh:
-                                st.download_button(
-                                    f"📄  Download {matched}",
-                                    fh.read(),
-                                    file_name=matched,
-                                    mime="application/pdf",
-                                    key=f"cite_dl_{idx}_{s_idx}",
-                                )
-            else:
-                st.markdown(
-                    '<div class="notice">No source documents were returned for this answer. Treat it with caution and verify on the RBI portal.</div>',
-                    unsafe_allow_html=True,
-                )
 
             st.markdown(
                 f'<div class="meta-bar"><span class="meta-pill">⏱ {m.get("elapsed", 0):.1f}s</span>'
@@ -606,6 +583,28 @@ with tab_chat:
                 f'<span>{esc(m.get("ts", ""))}</span></div>',
                 unsafe_allow_html=True,
             )
+
+            if srcs:
+                with st.expander(f"📄  View Sources & Citations ({len(srcs)})", expanded=False):
+                    for n, s in enumerate(srcs, 1):
+                        st.markdown(f"**[{n}]** `{s}`")
+                        matched = match_local_pdf(s, local_pdfs)
+                        if matched:
+                            pdf_path = os.path.join(DOCS_DIR, matched)
+                            with open(pdf_path, "rb") as fh:
+                                st.download_button(
+                                    f"⬇  Download {matched}",
+                                    fh.read(),
+                                    file_name=matched,
+                                    mime="application/pdf",
+                                    key=f"cite_dl_{idx}_{n}",
+                                )
+                    st.caption(f"Verify directly on the [RBI Master Directions portal]({SYNC_URL}).")
+            else:
+                st.markdown(
+                    '<div class="notice">No source documents were returned for this answer. Verify on the RBI portal.</div>',
+                    unsafe_allow_html=True,
+                )
 
             c1, c2, _ = st.columns([1, 1.4, 4])
             with c1:
@@ -659,7 +658,7 @@ if pending:
 
                 answer, sources = normalize(raw)
                 st.session_state.messages.append({
-                    "role": "assistant", "content": answer, "sources": sources,
+                    "role": "assistant", "content": strip_inline_sources(answer), "sources": sources,
                     "elapsed": time.time() - start, "ts": f"{datetime.now():%d %b, %H:%M}",
                 })
                 st.rerun()
