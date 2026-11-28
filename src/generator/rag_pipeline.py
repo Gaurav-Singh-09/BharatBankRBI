@@ -1,27 +1,33 @@
 import os
+import re
+import sys
 import time
+from pathlib import Path
 from google import genai
 from dotenv import load_dotenv
 
-try:
-    from src.retrieval.hybrid_retriever import RBIHybridRetriever
-except ImportError:
-    from retrieval.hybrid_retriever import RBIHybridRetriever
+# Ensure the project root directory is in sys.path so 'src' imports resolve cleanly
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.retrieval.hybrid_retriever import RBIHybridRetriever
 
 load_dotenv()
+
 
 class BharatBankRAGPipeline:
     def __init__(self):
         print("Initializing BharatBank RAG Hybrid Retriever...")
         self.retriever = RBIHybridRetriever()
-        
+
         print("Configuring Google GenAI Client...")
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise ValueError("GEMINI_API_KEY not found in environment variables or .env file.")
-        
+
         self.client = genai.Client(api_key=api_key)
-        
+
         # Cascading fallback list of active Gemini models (tried in order)
         self.fallback_models = [
             "gemini-4-hydrogen",      # 1st choice: Fast, grounded, low hallucination
@@ -30,9 +36,18 @@ class BharatBankRAGPipeline:
             "gemini-3.6-flash"        # 4th choice: Balanced backup
         ]
 
+    def _clean_response_text(self, text: str) -> str:
+        """Removes any accidental inline [Source ...] tags or raw PDF hash citations."""
+        # Strip patterns like [Source 1: 29MD8B47...PDF, Page 66]
+        text = re.sub(r"\s*\[Source\s*\d+[^\]]*\]", "", text, flags=re.IGNORECASE)
+        # Strip stray empty brackets or leftover double commas/spaces before punctuation
+        text = re.sub(r",\s*,+", ",", text)
+        text = re.sub(r"\s+([.,;:])", r"\1", text)
+        return text.strip()
+
     def generate_answer(self, user_query: str, top_k: int = 4) -> dict:
-        """Retrieves relevant RBI chunks and cascades through fallback models to generate an answer."""
-        
+        """Retrieves relevant RBI chunks and cascades through fallback models to generate a clean answer."""
+
         actual_request = user_query
         if "Current User Request:" in user_query:
             actual_request = user_query.split("Current User Request:")[-1].strip()
@@ -49,8 +64,8 @@ class BharatBankRAGPipeline:
         search_query = actual_request
         if is_followup and "USER:" in user_query:
             user_lines = [
-                line.replace("USER:", "").strip() 
-                for line in user_query.splitlines() 
+                line.replace("USER:", "").strip()
+                for line in user_query.splitlines()
                 if line.startswith("USER:")
             ]
             if user_lines:
@@ -64,34 +79,34 @@ class BharatBankRAGPipeline:
 
         context_blocks = []
         source_citations = []
-        
+
         for i, chunk in enumerate(retrieved_chunks, 1):
-            file_name = chunk.get('file_name', 'RBI Document')
-            page_no = chunk.get('page_number', '1')
-            doc_title = chunk.get('document_title', file_name)
-            
+            file_name = chunk.get("file_name", "RBI Document")
+            page_no = chunk.get("page_number", "1")
+            doc_title = chunk.get("document_title", file_name)
+
+            # Keep full citation metadata for the UI dropdown at the bottom
             citation_label = f"Source {i}: {doc_title} (File: {file_name}, Page: {page_no})"
             source_citations.append(citation_label)
-            
-            block = (
-                f"[{citation_label}]\n"
-                f"Content: {chunk['chunk_text']}\n"
-            )
+
+            # Pass only clean document text to the LLM so it doesn't echo raw PDF filenames
+            block = f"Document Excerpt {i}:\n{chunk['chunk_text']}\n"
             context_blocks.append(block)
 
         combined_context = "\n-----------------------------------\n".join(context_blocks)
 
         if is_followup or "simple" in actual_request.lower() or "example" in actual_request.lower():
             behavioral_instruction = (
-                "CRITICAL INSTRUCTION: The user clicked a follow-up action or requested a simple explanation/example. "
-                "Do NOT dump raw legal text. Break down the provided RBI regulations into simple, easy-to-understand "
-                "plain English, using clear analogies, bullet points, or practical examples based on the context below."
+                "CRITICAL INSTRUCTION: The user requested a simple explanation or practical example.\n"
+                "- Break down the RBI regulations into clear, everyday plain English using short bullet points and practical examples.\n"
+                "- STRICT RULE: Do NOT include inline citations, bracketed source tags, or raw .PDF filenames anywhere in your response."
             )
         else:
             behavioral_instruction = (
-                "Your task is to provide a **comprehensive, highly detailed, and professionally formatted answer** to the user's question, drawing *only* from the provided RBI context documents below.\n"
-                "- Avoid short summaries. Break down the regulations, rules, and provisions thoroughly using markdown section headers, bold text, and bullet points.\n"
-                "- Cite sources explicitly using their clean labels in square brackets (e.g., [Source 1: File Name, Page X])."
+                "Your task is to provide a **clean, well-structured, and easy-to-read answer** to the user's question, drawing *only* from the provided RBI context below.\n"
+                "- Use clear markdown headings, bold key terms, and concise bullet points.\n"
+                "- If the provided excerpts do not contain information about the user's topic, state that clearly instead of listing unrelated circulars.\n"
+                "- STRICT RULE: Do NOT include inline citations, bracketed source tags (such as [Source 1: ...]), or raw .PDF filenames anywhere in your answer. Sources are displayed separately in the UI dropdown."
             )
 
         prompt = f"""You are 'BharatBank RAG', an expert AI regulatory compliance officer specializing in Reserve Bank of India (RBI) circulars, master directions, and banking policies.
@@ -99,7 +114,7 @@ class BharatBankRAGPipeline:
 {behavioral_instruction}
 
 ---
-CONTEXT DOCUMENTS:
+CONTEXT EXCERPTS:
 {combined_context}
 ---
 
@@ -120,7 +135,7 @@ ANSWER:
                     contents=prompt
                 )
                 if response and response.text:
-                    response_text = response.text
+                    response_text = self._clean_response_text(response.text)
                     print(f"Success with {model_name}!")
                     break
             except Exception as e:
@@ -134,17 +149,18 @@ ANSWER:
 
 *Note: All live Gemini endpoints are temporarily busy ({last_error}). However, your **Hybrid Retrieval Engine successfully extracted the matching RBI regulatory records** below:*
 
-#### **Core Regulatory Findings & Direct Context Excerpts:**
+#### **Core Regulatory Findings:**
 """
             for block in context_blocks[:2]:
                 response_text += f"\n* {block}\n"
-            
-            response_text += "\n\n*Please try clicking 'Regenerate' in a moment when the public server queue clears to view the full AI synthesis.*"
+
+            response_text += "\n\n*Please click 'Regenerate' in a moment to view the full AI synthesis.*"
 
         return {
             "answer": response_text,
             "sources": source_citations
         }
+
 
 if __name__ == "__main__":
     rag = BharatBankRAGPipeline()
