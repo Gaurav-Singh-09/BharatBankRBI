@@ -230,6 +230,62 @@ def _tokens(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", normalized)
 
 
+# Query expansion affects retrieval only: the original question still goes to
+# the answer model. No answers or regulatory conclusions are hard-coded here.
+_SEARCH_STOPWORDS = frozenset(
+    "what which who when why how is are was were do does did can could would should "
+    "must the a an of to in for on by and or as at with from according please tell "
+    "me about explain describe give list rbi master direction directions guideline "
+    "guidelines regulation regulations circular circulars".split())
+
+def _search_tokens(text):
+    return [t for t in _tokens(text) if t not in _SEARCH_STOPWORDS]
+
+def _expand_search(query):
+    normalized = query.casefold()
+    tokens = set(_search_tokens(query))
+    extra = []
+    if tokens & {"responsibility", "responsibilities", "role", "duties", "obligation", "obligations"}:
+        extra += ["role", "obligation", "obligations", "commitment", "commitments", "duties"]
+    if tokens & {"auction", "auctions", "bidding", "bid", "bids", "underwriting"}:
+        extra += ["auction", "auctions", "bid", "bids", "bidding", "underwriting", "commitment", "commitments"]
+    if re.search(r"\bprimary dealers?\b|\bpds?\b", normalized):
+        extra += ["primary", "dealer", "dealers", "pd", "pds"]
+        if tokens & {"auction", "auctions", "bidding", "bid", "bids", "underwriting"}:
+            extra += ["primary market", "underwriting obligations", "bidding commitments"]
+    # De-duplicate terms so repeated expansions do not inflate keyword scores.
+    return " ".join(dict.fromkeys(_search_tokens(query + " " + " ".join(extra)))) or query
+
+def _operative_passage(row, expanded):
+    """Promote concrete, on-topic passages instead of covers and circular lists."""
+    q = set(_search_tokens(expanded))
+    t = set(_search_tokens(row["chunk_text"]))
+    if not q:
+        return False
+    # Named Primary Dealers + auction queries: match actual bidding/underwriting
+    # terms and a duty signal in the body, not only in a title or document list.
+    if {"primary", "dealers"} <= q and q & {"auction", "auctions", "bidding", "underwriting"}:
+        return bool(
+            t & {"auction", "auctions", "bid", "bids", "bidding", "underwriting"}
+            and t & {"obligation", "obligations", "commitment", "commitments", "underwriting"}
+            and re.search(r"\b(?:shall|should|must|required|expected|mandatory|mandatorily)\b",
+                          row["chunk_text"], re.I)
+            and not re.search(r"\b(?:list of circulars consolidated|format of undertaking|format\s*-\s*pdr)\b",
+                              row["chunk_text"], re.I)
+        )
+    return False
+
+def _boilerplate_passage(row, query):
+    # Preserve introductions and annexes if the question explicitly asks for them.
+    if re.search(r"\b(?:annex|annexure|appendix|introduction|history|circular number|index|contents)\b", query, re.I):
+        return False
+    text = row["chunk_text"]
+    if re.search(r"\b(?:dear sir|dear madam|table of contents|list of circulars consolidated)\b", text, re.I):
+        return True
+    # Reference lists contain repeated RBI-style IDs and dates; penalize only
+    # these metadata-heavy fragments, not ordinary operative paragraphs.
+    return len(re.findall(r"\b(?:RBI|IDMC|IDMD)[/.-]", text, re.I)) >= 4
+
 def is_vcip_query(query: str) -> bool:
     query = unicodedata.normalize("NFKC", query).lower()
     return bool(VCIP.search(query) or (
@@ -258,6 +314,8 @@ def normalize_chunk(payload: dict) -> dict | None:
         return None
     filename = str(payload.get("file_name") or "").strip()
     title = str(payload.get("document_title") or filename or "RBI document").strip()
+    if filename and filename.casefold() in _DOCUMENT_TITLES:
+        title = document_label(filename)
     try:
         page = int(payload.get("page_number"))
         page = page if page > 0 else None
@@ -347,7 +405,9 @@ class RBIHybridRetriever:
                     "chunk_text": summary, "source_url": link}))
         if self.rows:
             from rank_bm25 import BM25Okapi
-            corpus = [_tokens(r["document_title"]) + _tokens(r["chunk_text"]) for r in self.rows]
+            # Match the passage body first; the repeated document title should not
+            # dominate 200 chunks from one long PDF.
+            corpus = [_search_tokens(r["chunk_text"]) for r in self.rows]
             for index, tokens in enumerate(corpus):
                 for token in set(tokens):
                     self.postings[token].add(index)
@@ -408,7 +468,7 @@ class RBIHybridRetriever:
     def keyword_search(self, query: str, top_k: int = 5) -> list[dict]:
         if self.bm25 is None:
             return []
-        tokens = _tokens(query)
+        tokens = _search_tokens(query) or _tokens(query)
         candidates = set()
         for token in set(tokens):
             candidates.update(self.postings.get(token, ()))
@@ -420,7 +480,12 @@ class RBIHybridRetriever:
         preferred = self.postings["vcip"] if "vcip" in tokens else set()
         def sort_key(i):
             score = float(scores[i])
-            return (i in preferred, score if math.isfinite(score) else 0, -i)
+            body_score = score if math.isfinite(score) else 0
+            if _operative_passage(self.rows[i], query):
+                body_score *= 1.30
+            if _boilerplate_passage(self.rows[i], query):
+                body_score *= 0.45
+            return (i in preferred, body_score, -i)
         indices = sorted(candidates, key=sort_key, reverse=True)[:top_k]
         return [dict(self.rows[i], score=float(scores[i]), retrieval_type="keyword") for i in indices]
 
@@ -432,7 +497,9 @@ class RBIHybridRetriever:
         width = max(12, top_k * 3)
         vcip = is_vcip_query(query)
         expanded = f"{query} V-CIP video-based customer identification" if vcip else query
-        keyword = self.keyword_search(expanded, top_k=width)
+        keyword_query = _expand_search(expanded)
+        keyword = self.keyword_search(keyword_query, top_k=width)
+        # Maintain semantic query natural language instead of passing a keyword bag.
         dense = self.dense_search(expanded, top_k=width)
         if vcip:
             # The narrow V-CIP demo requires explicit text about V-CIP, not a
@@ -440,7 +507,19 @@ class RBIHybridRetriever:
             has_evidence = lambda row: bool(VCIP.search(row["chunk_text"]))
             keyword = [r for r in keyword if has_evidence(r)]
             dense = [r for r in dense if has_evidence(r)]
-        return reciprocal_rank_fusion(keyword, dense, top_k=top_k)
+        fused = reciprocal_rank_fusion(keyword, dense, top_k=width * 2)
+        # Fusion still uses both search methods. Re-ranking makes passages with
+        # actual duties more prominent than title matches or introductory text.
+        for row in fused:
+            if _operative_passage(row, keyword_query):
+                row["score"] += 0.025
+            title_terms = set(_search_tokens(row["document_title"]))
+            matched = title_terms & set(_search_tokens(keyword_query))
+            if len(matched) >= 2:
+                row["score"] += 0.007 * len(matched) / max(1, len(title_terms))
+            if _boilerplate_passage(row, query):
+                row["score"] *= 0.45
+        return sorted(fused, key=lambda row: row["score"], reverse=True)[:top_k]
 
 
 
