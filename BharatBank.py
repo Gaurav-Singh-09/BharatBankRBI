@@ -996,6 +996,67 @@ def _general_answer(text, *, allow_unmarked=False):
         return None
     return text
 
+# Never log raw exception messages or requests: they can contain API keys.
+_SAFE_API_REASONS = {
+    "UNAUTHENTICATED", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "NOT_FOUND",
+    "INVALID_ARGUMENT", "FAILED_PRECONDITION", "UNAVAILABLE", "DEADLINE_EXCEEDED",
+    "API_KEY_INVALID", "API_KEY_SERVICE_BLOCKED", "API_KEY_EXPIRED",
+    "ACCESS_TOKEN_TYPE_UNSUPPORTED", "insufficient_quota", "invalid_api_key",
+    "model_not_found", "rate_limit_exceeded", "billing_hard_limit_reached",
+    "invalid_request_error", "account_deactivated", "organization_restricted",
+}
+def safe_api_failure(exc):
+    response = getattr(exc, "response", None)
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if response is not None:
+        code = getattr(response, "status_code", None) or code
+    status = int(code) if str(code).isdigit() and 100 <= int(code) <= 599 else None
+    reasons = []
+    def add(v):
+        if isinstance(v, str) and v in _SAFE_API_REASONS and v not in reasons:
+            reasons.append(v)
+    add(getattr(exc, "status", None))
+    def visit(obj, depth=0):
+        if depth > 4:
+            return
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if key in ("status", "reason", "code", "type"):
+                    add(value)
+                elif key in ("error", "details"):
+                    visit(value, depth+1)
+        elif isinstance(obj, list):
+            for item in obj[:20]:
+                visit(item, depth+1)
+    visit(getattr(exc, "details", None))
+    if response is not None:
+        try:
+            visit(response.json())
+        except Exception:
+            pass
+    if "insufficient_quota" in reasons or "billing_hard_limit_reached" in reasons:
+        hint = "API credits, billing or spend limit."
+    elif status == 401 or set(reasons) & {"API_KEY_INVALID", "API_KEY_EXPIRED", "invalid_api_key", "UNAUTHENTICATED"}:
+        hint = "Check the API key and its project permissions."
+    elif status == 403:
+        hint = "Access denied; check project, model permissions and account status."
+    elif status == 404:
+        hint = "Model or endpoint not available to this project."
+    elif status == 429:
+        hint = "Rate limit or quota exceeded. Check the provider's usage dashboard."
+    elif status == 400:
+        hint = "Model rejected the request. Check model configuration and API parameters."
+    elif status in (500, 502, 503, 504):
+        hint = "Provider temporarily unavailable or overloaded."
+    else:
+        hint = "Network, timeout or SDK error; check the provider and app logs."
+    safe = ("HTTP " + str(status)) if status else type(exc).__name__
+    return {"status": status, "reason": ", ".join(reasons), "summary": safe, "hint": hint,
+            "block_provider": status == 401 or bool(set(reasons) & {
+                "API_KEY_INVALID", "API_KEY_EXPIRED", "invalid_api_key", "API_KEY_SERVICE_BLOCKED",
+                "ACCESS_TOKEN_TYPE_UNSUPPORTED", "insufficient_quota", "billing_hard_limit_reached",
+                "account_deactivated", "organization_restricted"})}
+
 class BharatBankRAGPipeline:
     def __init__(self, retriever=None, client=None, model_names=None):
         self.retriever = retriever if retriever is not None else RBIHybridRetriever()
@@ -1106,26 +1167,33 @@ class BharatBankRAGPipeline:
                 rules += "There are no document excerpts: you MUST use GENERAL_ANSWER: even for RBI-related concepts."
         providers = self._providers(provider_order)
         skipped = set()
-        attempted = []
+        failed_models = set()
+        diagnostics = []
         insufficient = None
         def attempt(provider, name, prompt):
             try:
                 return self._generate(provider, name, prompt)
             except Exception as exc:
-                LOGGER.warning("%s generation failed: %s", provider, type(exc).__name__)
-                code = getattr(exc, "code", None) or getattr(getattr(exc, "response", None), "status_code", None)
-                if str(code) in ("401", "403", "429"):
+                failure = safe_api_failure(exc)
+                diagnostics.append(f"{provider} · {name}: {failure['summary']}"
+                                   + (f" ({failure['reason']})" if failure["reason"] else "")
+                                   + f" — {failure['hint']}")
+                # Only known account/key failures block a whole provider.
+                # A model-specific quota or access error can leave another
+                # Gemini model available under the same key.
+                LOGGER.warning("%s generation failed: %s", provider, diagnostics[-1])
+                failed_models.add((provider, name))
+                if failure["block_provider"]:
                     skipped.add(provider)
                 return ""
         # Use an evidence prompt only when evidence actually exists.
         if sources and not general_only:
             prompt = rules + "\n\n" + json.dumps(packet, ensure_ascii=False)
             for provider, name in providers:
-                if provider in skipped:
+                if provider in skipped or (provider, name) in failed_models:
                     continue
                 label = f"{provider} · {name}"
                 text = attempt(provider, name, prompt)
-                attempted.append((provider, name))
                 if general := _general_answer(text):
                     if not strict:
                         return self._result(general, [], "general_answer", label, "general")
@@ -1139,7 +1207,10 @@ class BharatBankRAGPipeline:
                         return self._result(answer, sources, status, label, "rag")
                     break
                 if text:
+                    diagnostics.append(f"{label}: model returned text without valid evidence citations.")
                     LOGGER.warning("Invalid evidence answer from %s", provider)
+                elif (provider, name) not in failed_models:
+                    diagnostics.append(f"{label}: empty model response.")
         # Independent second stage: do not carry the evidence-only rules, document
         # excerpts, previous refusal text or citation requirement into this prompt.
         if not strict:
@@ -1163,19 +1234,23 @@ class BharatBankRAGPipeline:
             )
             ordered = list(dict.fromkeys(([insufficient] if insufficient else []) + providers))
             for provider, name in ordered:
-                if provider in skipped:
+                if provider in skipped or (provider, name) in failed_models:
                     continue
                 generated = attempt(provider, name, prompt)
                 if general := _general_answer(generated, allow_unmarked=True):
                     return self._result(general, [], "general_answer", f"{provider} · {name}", "general")
         if not providers:
             return self._result("No answer model is configured. Add GEMINI_API_KEY or OPENAI_API_KEY in the app's secret settings. You can still use the official rate and reference lookups.", sources, "retrieval_only")
-        return self._result(
-            "The configured AI models could not produce a usable answer right now. "
-            "Check API access, quota and network, then retry or switch the model preference. "
-            "Any retrieved RBI passages below are for review, not a verified answer.",
-            sources, "retrieval_only",
+        message = (
+            "Answer generation is temporarily unavailable. "
+            "The retrieved RBI passages can still be reviewed, but they are not a generated answer. "
+            "Open Model diagnostics below to identify the API problem."
         )
+        if not diagnostics:
+            diagnostics.append("The configured models returned no usable answer. Check model access and quota.")
+        result = self._result(message, sources, "retrieval_only")
+        result["diagnostics"] = diagnostics[:12]
+        return result
 
 
 # ============================================================================
@@ -1731,6 +1806,18 @@ else:
                     st.info("Open the official RBI source for the latest available rates.")
                 elif status == "search_unavailable":
                     st.warning("Search is unavailable. Check the local search indexes before retrying.")
+                if m.get("diagnostics"):
+                    with st.expander("Model diagnostics", expanded=True):
+                        st.caption("Safe status information only. No API keys or raw provider error bodies.")
+                        for detail in m["diagnostics"]:
+                            st.text(detail)
+                        st.link_button("Gemini API usage and quota", "https://aistudio.google.com/usage")
+                        st.link_button("OpenAI API usage and billing", "https://platform.openai.com/settings/organization/billing/overview")
+                if status == "retrieval_only" and m.get("sources"):
+                    st.caption("Top retrieved excerpt (not an AI-generated answer; check the original document):")
+                    first = records(m["sources"])[0]
+                    st.text(first["title"] + (f" · Page {first['page']}" if first["page"] else ""))
+                    st.text(first["excerpt"][:700])
                 if m.get("elapsed") is not None:
                     model = f" · {m['model']}" if m.get("model") else (" · official reference" if m.get("route") == "reference" else " · RBI rate lookup" if m.get("route") == "live_data" else "")
                     st.caption(f"{m['elapsed']:.1f} seconds{model}")
@@ -1782,7 +1869,8 @@ else:
                 message = {"content": answer.strip(), "sources": sources,
                            "status": result.get("status") if isinstance(result, dict) else None,
                            "model": result.get("model") if isinstance(result, dict) else None,
-                           "route": result.get("route") if isinstance(result, dict) else None}
+                           "route": result.get("route") if isinstance(result, dict) else None,
+                           "diagnostics": result.get("diagnostics", []) if isinstance(result, dict) else []}
             except Exception as exc:
                 LOG.warning("Answer request failed (%s)", type(exc).__name__)
                 message = {"content": "Couldn’t answer this request. Check your configured search index and model API setup, then retry.",
